@@ -23,14 +23,49 @@ from .concurrent import GenerateConfig, generate_jsonl, read_jsonl, write_jsonl
 from .strategies.multi_stage_strategy import MultiStageStrategy
 
 
-def _pick_5() -> list[dict[str, Any]]:
-    """从 ReMI/MMDU processed 各取若干条凑满 5 条（混合数据集）。"""
+def _pick_5(*, offline: bool) -> list[dict[str, Any]]:
+    """
+    选择 5 条样本用于步骤 5 验证。
+
+    - offline=True：优先选择 **带 meta.label 的样本**，保证“标准答案可验证”
+      （当前业务语义离线策略依赖 label；MMDU 多为开放对话型样本，通常无 label）
+    - offline=False（在线）：可混合 ReMI/MMDU
+    """
 
     remi = read_jsonl("data/processed/ReMI_sample_100.jsonl")
     mmdu = read_jsonl("data/processed/MMDU_sample_100.jsonl")
-    # 3 + 2 = 5
-    picked = remi[:3] + mmdu[:2]
-    return picked
+
+    if offline:
+        # 仅用 ReMI，并过滤出 label 非空的样本（保证可验收）
+        candidates: list[dict[str, Any]] = []
+        for r in remi:
+            meta = r.get("meta") or {}
+            meta_source = meta.get("meta_source") or {}
+            label = meta_source.get("label") if isinstance(meta_source, dict) else meta.get("label")
+            if label is None or str(label).strip() == "":
+                continue
+            candidates.append(r)
+
+        # 为了更贴近评审示例，优先挑一条 Charts（若存在），再补齐其它任务
+        picked: list[dict[str, Any]] = []
+        for r in candidates:
+            meta = r.get("meta") or {}
+            ms = meta.get("meta_source") or {}
+            task = (ms.get("task") if isinstance(ms, dict) else "") or ""
+            if str(task).strip() == "Charts":
+                picked.append(r)
+                break
+
+        for r in candidates:
+            if r in picked:
+                continue
+            picked.append(r)
+            if len(picked) >= 5:
+                break
+        return picked
+
+    # 在线模式：3 + 2 = 5
+    return remi[:3] + mmdu[:2]
 
 
 def main() -> None:
@@ -45,14 +80,15 @@ def main() -> None:
 
     setup_logging(log_dir=args.log_dir, log_level="INFO", log_file="step5_test_5.log")
 
+    offline = not args.online
+
     # 写一个临时 input（5条）
     tmp_in = Path("data/test/_tmp_input_5.jsonl")
     tmp_in.parent.mkdir(parents=True, exist_ok=True)
-    write_jsonl(tmp_in, _pick_5())
+    write_jsonl(tmp_in, _pick_5(offline=offline))
 
     strategy = MultiStageStrategy()
 
-    offline = not args.online
     client: Any = None
     if args.online:
         cfg = load_client_config_from_env()

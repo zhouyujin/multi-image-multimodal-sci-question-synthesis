@@ -7,7 +7,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-from .image_features import ImgFeat
+from .context_extractor import BizContext
 from .types import DifficultyProfile, GeneratedQA
 
 
@@ -21,7 +21,7 @@ class BaseExpansionStrategy(ABC):
         self,
         *,
         images: list[str],
-        feats: list[ImgFeat],
+        ctx: BizContext,
         meta: dict[str, Any],
         difficulty: DifficultyProfile,
         template_variant: int,

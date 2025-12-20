@@ -15,8 +15,8 @@ from typing import Any
 
 from src.generator.validators.qa_validators import ValidationConfig, ValidationError, validate_all
 
-from .image_features import extract_features
-from .strategies_8 import build_8_strategies
+from .context_extractor import extract_context
+from .strategies_8_biz import build_8_strategies
 from .types import DifficultyProfile, GeneratedQA
 
 
@@ -43,7 +43,10 @@ class ExpansionEngine:
         if len(images) < 2:
             raise ValueError("多图强依赖要求：images 数量必须 >=2")
 
-        feats = extract_features(images)
+        ctx = extract_context(record=record)
+        if not ctx.verifiable_offline:
+            # 离线模式必须能给出“标准答案”，否则会产生不可验收的数据
+            raise ValueError("离线模式缺少可验证答案：meta.label 为空（建议使用在线模式或选择有 label 的样本）")
         difficulty = DifficultyProfile(
             level=int(self.cfg.difficulty_level),
             require_error_analysis=(self.cfg.difficulty_level >= 3),
@@ -64,17 +67,19 @@ class ExpansionEngine:
             attempts += 1
 
             # 选择策略
-            candidates = self._strategies
             if self.cfg.prefer_unique_strategies:
-                remaining = [s for s in candidates if s.name not in used_strategy_names]
-                candidates = remaining if remaining else candidates
-
-            # 简单轮询（稳定可复现）
-            strat = candidates[(attempts - 1) % len(candidates)]
+                # 按注册顺序依次覆盖不同策略（避免因为候选集长度变化导致跳选）
+                strat = next((s for s in self._strategies if s.name not in used_strategy_names), None)
+                if strat is None:
+                    # 兜底：允许复用策略时再轮询
+                    strat = self._strategies[(attempts - 1) % len(self._strategies)]
+            else:
+                # 简单轮询（稳定可复现）
+                strat = self._strategies[(attempts - 1) % len(self._strategies)]
             v = template_cursor[strat.name] % 3
             template_cursor[strat.name] += 1
 
-            qa = strat.generate_one(images=images, feats=feats, meta=meta, difficulty=difficulty, template_variant=v)
+            qa = strat.generate_one(images=images, ctx=ctx, meta=meta, difficulty=difficulty, template_variant=v)
 
             # 质检：每次新增后做快速校验（失败则换模板/换策略）
             try:
