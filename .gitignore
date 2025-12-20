@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# OS files
+.DS_Store
+
+# Logs
+# - 默认忽略所有日志文件
+# - 允许最终产物 logs/run_all.log（步骤 7 交付）
+logs/*.log
+!logs/run_all.log
+
