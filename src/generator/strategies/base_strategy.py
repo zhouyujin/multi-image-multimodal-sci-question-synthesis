@@ -21,10 +21,12 @@ class StrategyContext:
 
     - n_questions: 每条样本需要生成的问题数量
     - offline: 是否启用离线模式（用于无 API Key 环境的可复现验收）
+    - difficulty_level: 难度等级（1/2/3），用于控制“基础复杂→高阶复杂”
     """
 
     n_questions: int = 3
     offline: bool = False
+    difficulty_level: int = 2
 
 
 class BaseStrategy(ABC):

@@ -38,6 +38,7 @@ def main() -> None:
     parser.add_argument("--online", action="store_true", help="启用在线模式（需要 .env 有 OPENAI_API_KEY）")
     parser.add_argument("--concurrency", type=int, default=4, help="并发数（默认 4）")
     parser.add_argument("--n", type=int, default=3, help="每条生成问题数（默认 3）")
+    parser.add_argument("--difficulty", type=int, default=2, help="难度等级：1/2/3（默认 2）")
     parser.add_argument("--out", type=str, default="data/test/generated_test_5.jsonl", help="输出路径")
     parser.add_argument("--log-dir", type=str, default="logs", help="日志目录")
     args = parser.parse_args()
@@ -62,7 +63,13 @@ def main() -> None:
         output_jsonl=args.out,
         strategy=strategy,
         client=client,
-        cfg=GenerateConfig(concurrency=args.concurrency, n_questions=args.n, offline=offline, strict=True),
+        cfg=GenerateConfig(
+            concurrency=args.concurrency,
+            n_questions=args.n,
+            offline=offline,
+            difficulty_level=args.difficulty,
+            strict=True,
+        ),
     )
 
     # 清理临时文件

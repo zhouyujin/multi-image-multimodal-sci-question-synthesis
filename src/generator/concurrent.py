@@ -49,6 +49,7 @@ class GenerateConfig:
     concurrency: int = 8
     n_questions: int = 3
     offline: bool = False
+    difficulty_level: int = 2
     limit: Optional[int] = None  # 仅用于测试：限制处理条数
     strict: bool = False  # strict=True：遇到错误直接抛出
 
@@ -109,7 +110,11 @@ def generate_jsonl(
     if cfg.limit is not None:
         records = records[: cfg.limit]
 
-    ctx = StrategyContext(n_questions=cfg.n_questions, offline=cfg.offline)
+    ctx = StrategyContext(
+        n_questions=cfg.n_questions,
+        offline=cfg.offline,
+        difficulty_level=cfg.difficulty_level,
+    )
     results: list[dict[str, Any]] = []
 
     with ThreadPoolExecutor(max_workers=max(1, int(cfg.concurrency))) as ex:

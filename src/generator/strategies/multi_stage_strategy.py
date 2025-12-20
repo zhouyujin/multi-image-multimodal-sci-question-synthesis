@@ -1,5 +1,5 @@
 """
-多阶段问题合成策略（步骤 5 交付）
+多阶段问题合成策略（步骤 5 交付，已升级为“8 策略引擎”）
 
 策略结构（创新点主体）：
 1) 结构化观察（Observation）：对每张图提取可比较/可测量特征，形成结构化中间表示；
@@ -7,8 +7,8 @@
 3) 自检重写（Self-check）：检查可验证性、歧义、多图利用程度、<image> 对齐；低分则重写或替换。
 
 实现说明：
-- 在线模式：调用 OpenAI 风格 API（client.chat）完成上述 3 阶段；
-- 离线模式：不依赖 API，直接从本地图片计算可验证特征，生成 3 道“可判定”复杂题（用于无 Key 环境验收）。
+- 在线模式：调用 OpenAI 风格 API（client.chat）完成“观察→出题→自检”；
+- 离线模式：启用“8 个创新扩展策略引擎”，在无 Key 环境下也能生成多样性/复杂性且可验证的问题。
 
 创新策略扩展点（按要求在代码中标注）：
 - [扩展点 A] 可新增更强的“局部目标检测/结构解析”特征提取器（替换离线特征部分）；
@@ -20,50 +20,17 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
-
-import numpy as np
-from PIL import Image
 
 from src.utils.api_client import APIError, OpenAIStyleClient, safe_json_loads
 
 from .base_strategy import BaseStrategy, StrategyContext
-
-
-@dataclass(frozen=True)
-class ImageStats:
-    """用于离线可验证出题的基础统计特征。"""
-
-    width: int
-    height: int
-    mean_luma: float
-    std_luma: float
-    entropy: float
-
-
-def _compute_image_stats(path: str) -> ImageStats:
-    img = Image.open(path).convert("RGB")
-    arr = np.asarray(img).astype(np.float32)
-    # 亮度（近似）：BT.709
-    luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
-    mean = float(luma.mean())
-    std = float(luma.std())
-    # 熵（用 256-bin 直方图估计）
-    hist, _ = np.histogram(luma, bins=256, range=(0, 255), density=True)
-    hist = hist[hist > 0]
-    entropy = float(-(hist * np.log2(hist)).sum())
-    return ImageStats(width=img.width, height=img.height, mean_luma=mean, std_luma=std, entropy=entropy)
-
-
-def _fmt(x: float, ndigits: int = 2) -> str:
-    return f"{x:.{ndigits}f}"
+from .expansion.engine import EngineConfig, ExpansionEngine
 
 
 class MultiStageStrategy(BaseStrategy):
     name = "multi_stage"
-    version = "1.0"
+    version = "2.0"
 
     def generate(self, record: dict[str, Any], *, ctx: StrategyContext, client: Any) -> list[dict[str, str]]:
         images: list[str] = record.get("images") or []
@@ -72,86 +39,29 @@ class MultiStageStrategy(BaseStrategy):
         if n_images < 2:
             raise ValueError("输入不是多图样本（images 数量 < 2）")
 
-        # 离线模式：用图片像素特征出“可验证”题（便于无 Key 环境验收）
+        # 离线模式：8 策略引擎（多样性+复杂性+可验证）
         if ctx.offline:
-            return self._offline_generate(images, meta, ctx.n_questions)
+            return self._offline_generate(record, n=ctx.n_questions, difficulty_level=ctx.difficulty_level)
 
         # 在线模式：走三阶段策略
         if not isinstance(client, OpenAIStyleClient):
             raise TypeError("在线模式需要传入 OpenAIStyleClient")
         return self._online_generate(images, meta, ctx.n_questions, client)
 
-    def _offline_generate(self, images: list[str], meta: dict[str, Any], n: int) -> list[dict[str, str]]:
+    def _offline_generate(self, record: dict[str, Any], *, n: int, difficulty_level: int) -> list[dict[str, str]]:
         """
-        离线生成：保证“可验证 + 多图利用 + 多样性”。
+        离线生成：走 8 策略扩展引擎。
 
-        注意：这里生成的问题属于“通用多图科学测量/信息论特征”方向，
-        后续可在扩展点 B 引入更丰富的题型（例如局部结构/几何/时序关系）。
+        - n: 需要生成的问题数量
+        - difficulty_level: 1/2/3（后续可从 CLI 传入）
         """
 
-        stats = [_compute_image_stats(p) for p in images]
-        n_images = len(images)
-
-        # 构造 <image> 占位串：严格与 images 顺序一致，出现次数 == n_images
-        imgs_placeholder = " ".join(["<image>"] * n_images)
-
-        # 题 1：多图分辨率/面积推理（可判定）
-        areas = [s.width * s.height for s in stats]
-        max_i = int(np.argmax(np.array(areas)))
-        min_i = int(np.argmin(np.array(areas)))
-        ratio = areas[max_i] / max(1, areas[min_i])
-        q1 = (
-            f"{imgs_placeholder}\n"
-            "任务：跨图比较每张图的分辨率（像素宽×高）。\n"
-            f"问题：哪一张图的像素面积最大？哪一张最小？并计算最大/最小的面积比值（保留2位小数）。"
+        engine = ExpansionEngine(
+            EngineConfig(n_questions=n, difficulty_level=difficulty_level, prefer_unique_strategies=True)
         )
-        sol1 = (
-            f"最大：第{max_i+1}张（{stats[max_i].width}×{stats[max_i].height}={areas[max_i]}）。"
-            f"最小：第{min_i+1}张（{stats[min_i].width}×{stats[min_i].height}={areas[min_i]}）。"
-            f"比值={_fmt(ratio,2)}。"
-        )
-
-        # 题 2：亮度与对比度联合判别（可判定，要求多步）
-        mean_l = [s.mean_luma for s in stats]
-        std_l = [s.std_luma for s in stats]
-        mean_rank = int(np.argmax(np.array(mean_l)))
-        std_rank = int(np.argmax(np.array(std_l)))
-        q2 = (
-            f"{imgs_placeholder}\n"
-            "任务：把每张图转为灰度亮度，比较“平均亮度”和“亮度标准差（对比度强弱）”。\n"
-            "问题：平均亮度最高的是哪一张？对比度（亮度标准差）最大的是哪一张？"
-            "若两者不是同一张，请解释这意味着什么（用统计量语言解释）。"
-        )
-        sol2 = (
-            f"平均亮度最高：第{mean_rank+1}张（mean={_fmt(mean_l[mean_rank])}）。"
-            f"对比度最大：第{std_rank+1}张（std={_fmt(std_l[std_rank])}）。"
-            "若不相同：表示“更亮”不等于“反差更强”；平均值描述整体偏亮/偏暗，标准差描述明暗变化幅度。"
-        )
-
-        # 题 3：信息熵综合题（可判定 + 解释）
-        ent = [s.entropy for s in stats]
-        ent_hi = int(np.argmax(np.array(ent)))
-        ent_lo = int(np.argmin(np.array(ent)))
-        q3 = (
-            f"{imgs_placeholder}\n"
-            "任务：用灰度直方图信息熵衡量图像“灰度分布复杂度”。\n"
-            "问题：哪一张图的信息熵最高、哪一张最低？并给出两者熵差（保留2位小数）。"
-            "进一步说明：熵高通常对应哪类视觉特征（从“灰度分布更分散/更均匀”角度解释）。"
-        )
-        sol3 = (
-            f"最高：第{ent_hi+1}张（H={_fmt(ent[ent_hi])}）。"
-            f"最低：第{ent_lo+1}张（H={_fmt(ent[ent_lo])}）。"
-            f"差值={_fmt(ent[ent_hi]-ent[ent_lo])}。"
-            "熵高通常意味着灰度直方图更分散（灰度层次更丰富/纹理更复杂），熵低则更单一（大面积同色/简单背景）。"
-        )
-
-        querys = [{"query": q1, "solution": sol1}, {"query": q2, "solution": sol2}, {"query": q3, "solution": sol3}]
-
-        # 若用户要求 n>3，可在此扩展更多题型（扩展点 B）
-        querys = querys[: max(1, n)]
-
+        querys = engine.generate(record=record)
         for qa in querys:
-            self.ensure_image_placeholders(qa["query"], len(images))
+            self.ensure_image_placeholders(qa["query"], len(record.get("images") or []))
         return querys
 
     def _online_generate(
