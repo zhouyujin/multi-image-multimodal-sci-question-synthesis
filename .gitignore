@@ -7,6 +7,9 @@ __pycache__/
 # OS files
 .DS_Store
 
-# Logs (保留后续最终产物 logs/run_all.log 的提交需求：此处只忽略步骤中间日志)
-logs/step*.log
+# Logs
+# - 默认忽略所有日志文件
+# - 允许最终产物 logs/run_all.log（步骤 7 交付）
+logs/*.log
+!logs/run_all.log
 

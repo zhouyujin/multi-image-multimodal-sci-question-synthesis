@@ -18,6 +18,7 @@ from typing import Any, Optional
 from src.utils.logger import get_logger
 
 from .strategies.base_strategy import BaseStrategy, StrategyContext
+from .validators.output_validators import OutputValidationConfig, validate_record_output
 
 
 logger = get_logger(__name__)
@@ -52,6 +53,7 @@ class GenerateConfig:
     difficulty_level: int = 2
     limit: Optional[int] = None  # 仅用于测试：限制处理条数
     strict: bool = False  # strict=True：遇到错误直接抛出
+    regen_attempts: int = 2  # 自动重生成次数（总尝试=1+regen_attempts）
 
 
 def _one(
@@ -60,6 +62,8 @@ def _one(
     strategy: BaseStrategy,
     ctx: StrategyContext,
     client: Any,
+    vcfg: OutputValidationConfig,
+    regen_attempts: int,
 ) -> dict[str, Any]:
     """
     处理单条 record：增加 querys 字段并返回。
@@ -67,27 +71,37 @@ def _one(
 
     out = dict(record)
     meta = out.get("meta") or {}
-    try:
-        querys = strategy.generate(out, ctx=ctx, client=client)
-        out["querys"] = querys
-        meta["generator"] = {
-            "strategy": {"name": strategy.name, "version": strategy.version},
-            "offline": ctx.offline,
-            "n_questions": ctx.n_questions,
-        }
-        out["meta"] = meta
-    except Exception as e:  # noqa: BLE001（并发任务需要捕获异常）
-        meta["generator_error"] = str(e)
-        out["meta"] = meta
-        out["querys"] = []
-        if ctx.offline:
-            # 离线模式通常不该失败：如果失败，说明图片路径或读取异常
-            logger.exception("离线生成失败：%s", e)
-        else:
-            logger.warning("在线生成失败：%s", e)
-        if ctx.offline and ctx.n_questions > 0:
-            # 仍然保留空 querys 便于排查；strict 由上层处理
-            pass
+    last_err: Optional[Exception] = None
+    total_attempts = 1 + int(max(0, regen_attempts))
+
+    for attempt in range(total_attempts):
+        try:
+            querys = strategy.generate(out, ctx=ctx, client=client)
+            out["querys"] = querys
+            meta["generator"] = {
+                "strategy": {"name": strategy.name, "version": strategy.version},
+                "offline": ctx.offline,
+                "n_questions": ctx.n_questions,
+                "attempt": attempt + 1,
+                "max_attempts": total_attempts,
+            }
+            out["meta"] = meta
+
+            # 在线/离线都做格式校验；在线强制多图引用（vcfg 默认）
+            validate_record_output(out, cfg=vcfg)
+            return out
+        except Exception as e:  # noqa: BLE001（并发任务需要捕获异常）
+            last_err = e
+            out["querys"] = []
+            meta["generator_error"] = str(e)
+            out["meta"] = meta
+            continue
+
+    # 尝试耗尽仍失败
+    if ctx.offline:
+        logger.exception("离线生成失败（尝试耗尽）：%s", last_err)
+    else:
+        logger.warning("在线生成失败（尝试耗尽）：%s", last_err)
     return out
 
 
@@ -116,10 +130,20 @@ def generate_jsonl(
         difficulty_level=cfg.difficulty_level,
     )
     results: list[dict[str, Any]] = []
+    vcfg = OutputValidationConfig(min_questions=cfg.n_questions, require_multi_image_refs_in_solution=not cfg.offline)
 
     with ThreadPoolExecutor(max_workers=max(1, int(cfg.concurrency))) as ex:
         futures = [
-            ex.submit(_one, r, strategy=strategy, ctx=ctx, client=client) for r in records
+            ex.submit(
+                _one,
+                r,
+                strategy=strategy,
+                ctx=ctx,
+                client=client,
+                vcfg=vcfg,
+                regen_attempts=cfg.regen_attempts,
+            )
+            for r in records
         ]
         for fut in as_completed(futures):
             res = fut.result()
