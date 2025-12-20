@@ -119,17 +119,23 @@ class DatasetAdapter(ABC):
 
         规则：
         - 先过滤出多图样本（>=2）
-        - 再对候选集进行随机抽样 n 条
+        - 若 n > 0：再对候选集进行随机抽样 n 条
+        - 若 n <= 0：返回全部候选（仍保持稳定排序，便于可复现与对比）
         """
 
         candidates = [(ref, s) for ref, s in all_samples if self.is_multi_image(s)]
+        # 为了可复现：先按 ref 进行稳定排序
+        candidates.sort(key=lambda x: (x[0].split, x[0].index))
+
+        # n<=0：代表“取全部候选”
+        if n <= 0:
+            return candidates
+
         if len(candidates) < n:
             raise RuntimeError(
                 f"{self.name} 多图样本不足：候选={len(candidates)} 需要={n}"
             )
         rng = random.Random(seed)
-        # 为了可复现：先按 ref 进行稳定排序，再 sample
-        candidates.sort(key=lambda x: (x[0].split, x[0].index))
         picked = rng.sample(candidates, n)
         # 再排序保证输出稳定（不同机器/并发下也一致）
         picked.sort(key=lambda x: (x[0].split, x[0].index))

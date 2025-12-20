@@ -4,7 +4,8 @@
 功能：
 - 从 Hugging Face 官方数据集加载 ReMI / MMDU 原始数据；
 - 过滤多图样本（>=2）；
-- 固定 seed=42 抽样各 100 条；
+- 固定 seed=42 抽样各 100 条（默认）；
+- 可选：不抽样，直接使用“全量多图候选数据”（--all）；
 - 输出：
   - data/raw/ReMI_raw_100.jsonl
   - data/raw/MMDU_raw_100.jsonl
@@ -55,8 +56,9 @@ def _build_one(
     processed_back = read_jsonl(processed_path)
 
     # 基础字段校验
-    assert len(raw_back) == n, f"{adapter.name} raw 行数不等于 {n}"
-    assert len(processed_back) == n, f"{adapter.name} processed 行数不等于 {n}"
+    expected = n if n > 0 else len(picked)
+    assert len(raw_back) == expected, f"{adapter.name} raw 行数不等于 {expected}"
+    assert len(processed_back) == expected, f"{adapter.name} processed 行数不等于 {expected}"
     for rec in processed_back:
         assert isinstance(rec.get("images"), list) and len(rec["images"]) >= 2
         assert isinstance(rec.get("meta"), dict)
@@ -65,7 +67,7 @@ def _build_one(
         "dataset": adapter.name,
         "total_loaded": total,
         "multi_image_candidates": multi,
-        "sampled": n,
+        "sampled": expected,
         "seed": seed,
         "raw_path": str(raw_path),
         "processed_path": str(processed_path),
@@ -77,7 +79,14 @@ def _build_one(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=42, help="随机种子（默认 42）")
-    parser.add_argument("--n", type=int, default=100, help="每个数据集抽样数量（默认 100）")
+    parser.add_argument(
+        "--n", type=int, default=100, help="每个数据集抽样数量（默认 100）；当 --all 启用时忽略"
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="不抽样，直接使用全量多图候选数据（每个数据集输出 *_all.jsonl）",
+    )
     parser.add_argument("--out-dir", type=str, default="data", help="输出数据根目录（默认 data/）")
     parser.add_argument("--log-dir", type=str, default="logs", help="日志目录（默认 logs/）")
     args = parser.parse_args()
@@ -91,35 +100,30 @@ def main() -> None:
     remi = ReMIAdapter()
     mmdu = MMDUAdapter()
 
+    suffix = "all" if args.all else str(args.n)
+    n = 0 if args.all else args.n
+
     stats = []
     stats.append(
         _build_one(
             remi,
             seed=args.seed,
-            n=args.n,
-            raw_path=raw_dir / "ReMI_raw_100.jsonl",
-            processed_path=processed_dir / "ReMI_sample_100.jsonl",
+            n=n,
+            raw_path=raw_dir / f"ReMI_raw_{suffix}.jsonl",
+            processed_path=processed_dir / f"ReMI_sample_{suffix}.jsonl",
         )
     )
     stats.append(
         _build_one(
             mmdu,
             seed=args.seed,
-            n=args.n,
-            raw_path=raw_dir / "MMDU_raw_100.jsonl",
-            processed_path=processed_dir / "MMDU_sample_100.jsonl",
+            n=n,
+            raw_path=raw_dir / f"MMDU_raw_{suffix}.jsonl",
+            processed_path=processed_dir / f"MMDU_sample_{suffix}.jsonl",
         )
     )
 
     logger.info("步骤3完成，统计信息：%s", stats)
-
-    # 输出一份简易 JSON 统计文件（便于写报告/排查）
-    report_path = Path("data") / "raw" / "step3_stats.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(
-        __import__("json").dumps({"args": vars(args), "stats": stats}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
 
 
 if __name__ == "__main__":
