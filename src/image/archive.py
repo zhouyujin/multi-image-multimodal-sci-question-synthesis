@@ -4,25 +4,23 @@
 目标：
 - 将数据加载阶段生成的 raw/processed 数据中的图片“落盘归档”到 data/images/<dataset>/<sample_id>/；
 - 确保 processed 的 images 字段指向的文件真实存在；
-- 处理两类来源：
+- 支持多数据集图片来源差异：
   - ReMI：HF datasets.Image 多列（image_1..image_6）
-  - MMDU：HF 仓库内文件路径（mmdu_pics/xxx.jpg）
-
-约束：
-- 统一保存为 PNG：img_01.png, img_02.png, ...
-- 严格保持顺序：raw.images_source 的顺序 == processed.images 的顺序
+  - MMDU：HF 仓库提供 zip（mmdu_pics.zip），需从 zip 内按需提取图片
 """
 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 from PIL import Image as PILImage
 from datasets import Image as HFImage, load_dataset
-from huggingface_hub import hf_hub_download
+
+from .zip_pipeline import HFZipSpec, ZipPipelineError, download_hf_zip, read_member_bytes, validate_members_exist, save_image_bytes_as
 
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
@@ -119,6 +117,8 @@ def archive_mmdu_from_raw(
     *,
     raw_jsonl: str | Path,
     images_root: str | Path = "data/images",
+    zip_filename: str = "mmdu_pics.zip",
+    save_format: str = "PNG",
 ) -> ArchiveResult:
     """
     根据 MMDU raw 文件归档图片。
@@ -130,7 +130,34 @@ def archive_mmdu_from_raw(
 
     raw = read_jsonl(raw_jsonl)
     images_root = Path(images_root)
+
+    # 约定：images_source 中每个元素携带 repo_id 与 zip 内 member path（mmdu_pics/xxx.jpg）
+    # 由于该数据集仓库不提供逐文件图片，只提供 zip，因此这里统一走 zip 提取逻辑。
+    if not raw:
+        return ArchiveResult(dataset="MMDU", samples=0, images=0, output_dir=str(images_root / "MMDU"))
+
+    repo_id = (raw[0].get("images_source") or [{}])[0].get("repo_id", "laolao77/MMDU")
+    zip_spec = HFZipSpec(repo_id=repo_id, repo_type="dataset", filename=zip_filename)
+    zip_asset = download_hf_zip(zip_spec)
+
+    # 收集所有需要的 member
+    needed_members: list[str] = []
+    for rec in raw:
+        for src in rec.get("images_source") or []:
+            p = src.get("path")
+            if isinstance(p, str) and p:
+                needed_members.append(p)
+
+    missing = validate_members_exist(zip_asset.local_path, needed_members)
+    if missing:
+        # 提示前若干条，便于排查
+        head = "\n".join(missing[:20])
+        raise ZipPipelineError(
+            f"MMDU 图片 zip 缺少所需成员：missing={len(missing)}\n示例：\n{head}"
+        )
+
     total_images = 0
+    ext = "png" if save_format.upper() == "PNG" else save_format.lower()
 
     for rec in raw:
         sid = rec["sample_id"]
@@ -139,17 +166,62 @@ def archive_mmdu_from_raw(
 
         sources = rec["images_source"]
         for i, src in enumerate(sources, start=1):
-            repo_id = src["repo_id"]
-            file_path = src["path"]
-            # 下载到 HF cache
-            # 注意：MMDU 是 Hugging Face「数据集仓库」，必须指定 repo_type="dataset"
-            local_path = hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=file_path)
-            img = PILImage.open(local_path)
-            out_path = out_dir / f"img_{i:02d}.png"
-            save_as_png(img, out_path)
+            member = src["path"]
+            img_bytes = read_member_bytes(zip_asset.local_path, member)
+            out_path = out_dir / f"img_{i:02d}.{ext}"
+            save_image_bytes_as(img_bytes, out_path=out_path, format=save_format)
             total_images += 1
 
-    return ArchiveResult(dataset="MMDU", samples=len(raw), images=total_images, output_dir=str(images_root / "MMDU"))
+    return ArchiveResult(
+        dataset="MMDU",
+        samples=len(raw),
+        images=total_images,
+        output_dir=str(images_root / "MMDU"),
+    )
+
+
+def rewrite_processed_images_paths(
+    *,
+    raw_jsonl: str | Path,
+    processed_jsonl: str | Path,
+    dataset: str,
+    images_root: str | Path = "data/images",
+    ext: str = "png",
+) -> None:
+    """
+    将 processed jsonl 的 images 字段重写为“与实际归档文件一致”的项目内相对路径。
+
+    说明：
+    - 由于不同数据集可选择保存 png/jpg，因此需要在步骤 4 对 processed 的 images 路径进行最终修正；
+    - 按 sample_id 关联 raw 与 processed，保证顺序一致；
+    """
+
+    raw = read_jsonl(raw_jsonl)
+    processed = read_jsonl(processed_jsonl)
+
+    # sample_id -> num_images
+    num_map: dict[str, int] = {r["sample_id"]: int(r["num_images"]) for r in raw}
+
+    out: list[dict[str, Any]] = []
+    for rec in processed:
+        meta = rec.get("meta") or {}
+        sid = meta.get("sample_id")
+        if not sid or sid not in num_map:
+            # 兜底：保持原样
+            out.append(rec)
+            continue
+        n = num_map[sid]
+        rec["images"] = [
+            f"data/images/{dataset}/{sid}/img_{i:02d}.{ext}" for i in range(1, n + 1)
+        ]
+        out.append(rec)
+
+    # 覆盖写回
+    p = Path(processed_jsonl)
+    with p.open("w", encoding="utf-8") as f:
+        for rec in out:
+            f.write(json.dumps(rec, ensure_ascii=False))
+            f.write("\n")
 
 
 def iter_processed_image_paths(processed_jsonl: str | Path) -> Iterable[str]:

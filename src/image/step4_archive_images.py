@@ -18,6 +18,7 @@ from src.utils.logger import get_logger, setup_logging
 from .archive import (
     archive_mmdu_from_raw,
     archive_remi_from_raw,
+    rewrite_processed_images_paths,
     validate_processed_images_exist,
 )
 
@@ -74,7 +75,24 @@ def main() -> None:
     remi_res = archive_remi_from_raw(raw_jsonl=args.remi_raw, images_root=images_root)
 
     logger.info("开始归档 MMDU 图片：raw=%s", args.mmdu_raw)
-    mmdu_res = archive_mmdu_from_raw(raw_jsonl=args.mmdu_raw, images_root=images_root)
+    # MMDU 走 zip 提取；默认保存为 png（与 processed 默认路径一致）
+    mmdu_res = archive_mmdu_from_raw(raw_jsonl=args.mmdu_raw, images_root=images_root, save_format="PNG")
+
+    # 最终修正 processed 的 images 路径（ReMI/MMDU 均可重写，保证与实际文件一致）
+    rewrite_processed_images_paths(
+        raw_jsonl=args.remi_raw,
+        processed_jsonl=args.remi_processed,
+        dataset="ReMI",
+        images_root=images_root,
+        ext="png",
+    )
+    rewrite_processed_images_paths(
+        raw_jsonl=args.mmdu_raw,
+        processed_jsonl=args.mmdu_processed,
+        dataset="MMDU",
+        images_root=images_root,
+        ext="png",
+    )
 
     # 校验 processed 路径存在性
     remi_total, remi_missing = validate_processed_images_exist(args.remi_processed)
