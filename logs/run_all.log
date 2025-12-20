@@ -1,0 +1,4 @@
+ReMI generated: records=100 bad=0 file=data/generated/ReMI_sample_100_generate_querys.jsonl
+MMDU generated: records=100 bad=0 file=data/generated/MMDU_sample_100_generate_querys.jsonl
+Merged dataset: records=200 bad=0 file=data/generated_dataset.jsonl
+Elapsed seconds: 0.08
