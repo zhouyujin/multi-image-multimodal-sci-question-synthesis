@@ -1,6 +1,0 @@
-2025-12-20 09:20:54 | INFO | MainProcess | MainThread | src.utils.logger:83 | 日志初始化完成：log_path=logs/step4_image_archive.log level=INFO
-2025-12-20 09:20:54 | INFO | MainProcess | MainThread | __main__:73 | 开始归档 ReMI 图片：raw=data/raw/ReMI_raw_100.jsonl
-2025-12-20 09:21:04 | INFO | MainProcess | MainThread | __main__:76 | 开始归档 MMDU 图片：raw=data/raw/MMDU_raw_100.jsonl
-2025-12-20 09:21:37 | INFO | MainProcess | MainThread | src.utils.logger:83 | 日志初始化完成：log_path=logs/step4_image_archive.log level=INFO
-2025-12-20 09:21:37 | INFO | MainProcess | MainThread | __main__:73 | 开始归档 ReMI 图片：raw=data/raw/ReMI_raw_100.jsonl
-2025-12-20 09:21:47 | INFO | MainProcess | MainThread | __main__:76 | 开始归档 MMDU 图片：raw=data/raw/MMDU_raw_100.jsonl
